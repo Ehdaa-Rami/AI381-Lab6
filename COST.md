@@ -73,3 +73,36 @@ For this Churn Prediction API, Azure Container Apps Consumption is a reasonable 
   https://azure.microsoft.com/en-us/pricing/details/virtual-machines/linux/
 
 *Note: These figures are illustrative estimates, not a live Azure quote. Storage, networking, monitoring, container registry, backups, and data transfer may add costs.*
+
+## 8. Lab 6 — Local LLM Cost Benchmark
+
+### Environment
+
+The LLM was deployed locally using the GitHub Container Registry image:
+
+- Image: `ghcr.io/ehdaa-rami/ai381-lab6-llm:e78a476`
+- Model: `qwen2.5:3b`
+- Deployment option: Local cloud-size simulation
+- CPU limit: 2 CPUs
+- Memory limit: 4 GB
+- Estimated infrastructure cost: $0.216/hour
+- Benchmark requests: 8
+- Maximum generated tokens per request: 128
+
+### Measured Results
+
+| Metric | Concurrency 1 | Concurrency 4 |
+|---|---:|---:|
+| TTFT median (s) | 0.10 | 16.02 |
+| TTFT worst (s) | 0.11 | 17.75 |
+| Tokens/sec | 10.8 | 12.3 |
+| Cost per 1M tokens | $5.55 | $4.88 |
+
+### Analysis
+
+The benchmark shows that concurrency 4 achieved slightly higher throughput than concurrency 1. However, its time to first token increased significantly, indicating higher waiting time under concurrent requests with the limited CPU and memory resources.
+
+The estimated cost per million tokens was lower at concurrency 4 because the measured throughput was higher.
+
+These results are based on a local resource-limited deployment and an assumed hourly infrastructure cost. They are estimates, not actual Azure billing figures.
+
