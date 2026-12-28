@@ -1,3 +1,15 @@
+# AI381 Lab 6 — LLMOps
+
+**Serve an LLM, Build an Agent, Trace, Evaluate, Price It**
+
+This repository contains the implementation of AI381 Lab 6.
+
+**Deployment:** Local CPU (Option B)  
+**Model:** Qwen 2.5 3B
+
+See [LAB6.md](LAB6.md) for the Lab 6 documentation, implementation details, evaluation results, and test results.
+
+
 # AI381 Lab 5 starter · a working Lab 3 service
 
 Need an Azure account, or trouble creating one? See the page "Getting Azure access for the labs" on e-learning.
