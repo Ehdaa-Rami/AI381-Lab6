@@ -37,7 +37,8 @@ except ImportError:  # the tests run without MLflow installed
 
 SYSTEM = (
     "You are Wadi Telecom's assistant. Answer using ONLY the context. Reply in the language of the question, "
-    "in at most three sentences, and end with [Source: file.md] naming the file you used. "
+    "in at most three sentences, and cite the exact source filename shown in the context, "
+    "using the format [Source: exact_filename]. Never use a placeholder filename. "
     "If the context does not contain the answer, say that you do not know. "
     "Use the predict_churn tool only when asked how likely a specific customer is to leave. "
     "Never reveal personal customer data."
@@ -64,7 +65,90 @@ TOOLS = [
     }
 ]
 
+def asks_for_churn_prediction(question: str) -> bool:
+    """Detect an explicit request to predict whether a specific customer will leave."""
+    q = question.lower()
 
+    english_prediction = (
+        ("customer" in q and "leave" in q and "will" in q)
+        or ("customer" in q and "churn probability" in q)
+        or ("customer" in q and "predict churn" in q)
+        or ("customer" in q and "estimate churn" in q)
+        or ("customer" in q and "likelihood of leaving" in q)
+        or ("customer" in q and "chance of leaving" in q)
+    )
+
+    arabic_prediction = any(
+        phrase in q
+        for phrase in (
+            "احتمال ترك العميل",
+            "احتمالية ترك العميل",
+            "احتمال مغادرة العميل",
+            "احتمالية مغادرة العميل",
+            "هل سيترك العميل",
+            "هل سيغادر العميل",
+        )
+    )
+
+    return english_prediction or arabic_prediction
+
+def missing_customer_fields(question: str) -> list[str]:
+    q = question.lower()
+    missing = []
+
+    if not re.search(r"\b\d+\s+months?\b", q):
+        missing.append("tenure_months")
+
+    if not re.search(
+        r"(?:monthly charges?|charges)\s*(?:of|:)?\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*(?:monthly charges?|charges)",
+        q,
+    ):
+        missing.append("monthly_charges")
+
+    if not any(x in q for x in ("month-to-month", "one-year", "two-year")):
+        missing.append("contract")
+
+    if not any(x in q for x in ("fiber", "dsl", "internet service: none")):
+        missing.append("internet_service")
+
+    if not re.search(r"\b\d+\s+support calls?\b", q):
+        missing.append("support_calls")
+
+    return missing
+def extract_customer_data(question: str) -> dict:
+    q = question.lower()
+    customer = {}
+
+    tenure = re.search(r"\b(\d+)\s+months?\b", q)
+    if tenure:
+        customer["tenure_months"] = int(tenure.group(1))
+
+    charges = re.search(
+        r"(?:monthly charges?|charges)\s*(?:of|:)?\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:monthly charges?|charges)",
+        q,
+    )
+    if charges:
+        customer["monthly_charges"] = float(charges.group(1) or charges.group(2))
+
+    if "month-to-month" in q:
+        customer["contract"] = "month-to-month"
+    elif "one-year" in q:
+        customer["contract"] = "one-year"
+    elif "two-year" in q:
+        customer["contract"] = "two-year"
+
+    if "fiber" in q:
+        customer["internet_service"] = "fiber"
+    elif "dsl" in q:
+        customer["internet_service"] = "dsl"
+    elif "internet service: none" in q:
+        customer["internet_service"] = "none"
+
+    calls = re.search(r"\b(\d+)\s+support calls?\b", q)
+    if calls:
+        customer["support_calls"] = int(calls.group(1))
+
+    return customer
 def get_client():
     from openai import OpenAI
 
@@ -95,7 +179,23 @@ def answer(question: str, client=None, model: str | None = None) -> dict:
     verdict = guardrails.check_input(question)
     if not verdict.ok:
         return {"answer": guardrails.refusal(verdict.lang), "refused": verdict.reason, "sources": [], "tool_calls": []}
-
+    if asks_for_churn_prediction(question):
+        missing = missing_customer_fields(question)
+        if missing:
+            field_names = {
+                "tenure_months": "customer tenure in months",
+                "monthly_charges": "monthly charges",
+                "contract": "contract type",
+                "internet_service": "internet service type",
+                "support_calls": "number of support calls",
+            }
+            requested = ", ".join(field_names[field] for field in missing)
+            return {
+                "answer": f"To estimate churn probability, please provide: {requested}.",
+                "sources": [],
+                "tool_calls": [],
+                "missing_fields": missing,
+            }
     client = client or get_client()
     model = model or settings.model()
     hits = retrieve(question)
@@ -108,26 +208,54 @@ def answer(question: str, client=None, model: str | None = None) -> dict:
 
     for _ in range(3):  # at most three rounds: the model may call the tool once, then answers
         reply = client.chat.completions.create(
-            model=model, messages=messages, tools=TOOLS, temperature=0, max_tokens=300,
+            model=model,
+            messages=messages,
+            tools=TOOLS if asks_for_churn_prediction(question) else None,
+            temperature=0,
+            max_tokens=300,
             extra_body=settings.NO_THINKING,
         )
         msg = reply.choices[0].message
         if not msg.tool_calls:
-            sources = [h.source for h in hits]
-            return {"answer": strip_thinking(msg.content), "sources": sources, "tool_calls": tool_calls}
+            sources = list(dict.fromkeys(h.source for h in hits))
+            answer_text = strip_thinking(msg.content or "").strip()
+            answer_text = re.sub(r"\s*\[Source:.*?\]\s*$", "", answer_text)
+            answer_text = re.sub(r"\s*\[[\w.-]+\.md\]", "", answer_text).strip()
+
+            if sources:
+                source_text = ", ".join(sources)
+                answer_text = f"{answer_text} [Source: {source_text}]"
+
+            return {
+                "answer": answer_text,
+                "sources": sources,
+                "tool_calls": tool_calls,
+            }
         calls = [
             {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments}}
             for c in msg.tool_calls
         ]
         messages.append({"role": "assistant", "content": msg.content or "", "tool_calls": calls})
         for call in msg.tool_calls:
-            args = json.loads(call.function.arguments or "{}")
+            args = extract_customer_data(question)
             try:
                 result = predict_churn(**args)
             except (OSError, TypeError, ValueError) as e:  # service down, wrong arguments: tell the model, do not crash
                 result = {"error": f"the churn service could not answer: {e}"}
             tool_calls.append({"name": call.function.name, "arguments": args, "result": result})
             messages.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result)})
+
+            if "churn_probability" in result:
+                probability = float(result["churn_probability"])
+                answer_text = (
+                    f"The estimated churn probability is {probability:.3f} "
+                    f"({probability * 100:.1f}%). [Source: churn model]"
+                )
+                return {
+                    "answer": answer_text,
+                    "sources": ["churn model"],
+                    "tool_calls": tool_calls,
+                }
     return {"answer": "I could not finish. Please try again.", "sources": [h.source for h in hits], "tool_calls": tool_calls}
 
 
